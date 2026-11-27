@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baymax AI Glasses 3D Model</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+  html { background: #c9d0d9; }
+  html, body { height: 100%; overflow: hidden; font: 15px/1.5 system-ui, "Segoe UI", Arial, sans-serif; color: #1d232b; }
+  body { background: radial-gradient(ellipse at 50% 38%, #eef1f5 0%, #c9d0d9 55%, #a6afbb 100%); }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas.pointing { cursor: pointer; }
+  canvas.dragging { cursor: grabbing; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .panel { background: rgba(255,255,255,.92); border-radius: 12px; box-shadow: 0 6px 24px rgba(20,30,45,.18); }
+  #menu { position: fixed; top: 16px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  #menuButton { padding: 9px 16px; font-weight: 600; }
+  #menuList { padding: 6px; min-width: 150px; }
+  #menuList button { width: 100%; text-align: left; padding: 8px 12px; border-radius: 8px; }
+  #menuList button:hover { background: #e6ebf2; }
+  #card { position: fixed; top: 16px; left: 16px; width: 280px; padding: 18px 20px; max-height: calc(100% - 90px); overflow: auto; }
+  #card h2 { font-size: 17px; margin: 0 28px 10px 0; }
+  #parts div { padding: 5px 0; border-bottom: 1px solid #e1e5ea; }
+  #size { margin-top: 12px; font-weight: 600; white-space: pre-line; }
+  #note { margin-top: 4px; font-size: 13px; color: #5b6572; }
+  #close { position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; border-radius: 8px; font-size: 22px; line-height: 1; }
+  #close:hover { background: #e6ebf2; }
+  #hint { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); padding: 6px 16px; font-size: 14px; text-align: center; pointer-events: none; }
+  #error { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; background: #eef1f5; }
+  #reload { padding: 10px 24px; font-weight: 600; }
+  canvas, #menu, #hint { opacity: 0; transition: opacity .7s ease; }
+  .ready canvas, .ready #menu, .ready #hint { opacity: 1; }
+  @media (max-width: 640px) {
+    #card { top: auto; bottom: 84px; left: 12px; right: 12px; width: auto; max-height: 46%; padding: 14px 16px; }
+    #parts { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; font-size: 14px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D model of the Baymax AI Glasses"></canvas>
+
+<nav id="menu">
+  <button id="menuButton" class="panel" aria-expanded="false">&#9776; Menu</button>
+  <div id="menuList" class="panel" hidden><button id="resetButton">Reset view</button></div>
+</nav>
+
+<aside id="card" class="panel" aria-live="polite" hidden>
+  <button id="close" aria-label="Close">&times;</button>
+  <h2 id="title"></h2>
+  <div id="parts"></div>
+  <p id="size"></p>
+  <p id="note">Approximate size. The actual product may differ.</p>
+</aside>
+
+<p id="hint" class="panel"></p>
+<div id="error" role="alert" hidden>
+  <p id="errorText"></p>
+  <button id="reload" class="panel">Reload</button>
+</div>
+
+<script>
+'use strict';
+(() => {
+/* =====================================================================
+   1. SETTINGS  (change sizes, positions and part names here, in mm)
+   Directions: +x = wearer's left, +y = up, +z = forward.
+   ===================================================================== */
+const ARM = { x: 70, y: 8, thick: 3 };        // side of the glasses frame
+const FACE_X = -(ARM.x + ARM.thick / 2 + 2.8); // inner face of both boxes (right side)
+const PAPER = 1.2;                             // thickness of the paper board
+
+const BOXES = [
+  { title: 'Large box (XIAO)', w: 45, h: 35, l: 50, y: ARM.y - 2, z: -27,
+    parts: ['XIAO ESP32-S3 Sense', 'Camera', 'Microphone', '1000mAh battery (3.7V)', 'USB-C port', 'On/off switch'],
+    view: { yaw: -0.52, pitch: 0.55 } },
+  { title: 'Small box (speaker)', w: 30, h: 25, l: 20, y: ARM.y - 3, z: -94,
+    parts: ['MAX98357 amplifier', 'Speaker'],
+    view: { yaw: -2.5, pitch: 0.5 } }
+];
+BOXES.forEach(b => b.x = FACE_X - b.w / 2);
+
+const HOME = { yaw: -0.9, pitch: 0.46, target: [-26, -6, -60], radius: 103 };
+
+const material = (hex, rough = 0.6, metal = 0, grain = 0) => ({
+  c: [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255), rough, metal, grain
+});
+const MAT = {
+  paper:   material('#f3f2ee', 0.72, 0, 1),
+  inside:  material('#2c2823', 0.9, 0, 1),
+  edge:    material('#b4aa99', 0.85, 0, 1),
+  cut:     material('#8b7961', 0.9, 0, 1),
+  frame:   material('#141518', 0.24),
+  black:   material('#18181a', 0.45),
+  knob:    material('#3a3b40', 0.35),
+  matte:   material('#0d0d0f', 0.8),
+  gloss:   material('#10131c', 0.08),
+  board:   material('#14231d', 0.6),
+  white:   material('#e9e8e3', 0.4),
+  flex:    material('#8c4a1d', 0.35),
+  gold:    material('#c9a54c', 0.3, 1),
+  steel:   material('#cfd2d6', 0.22, 1),
+  glue:    material('#f4f2ea', 0.12),
+  pad:     material('#dfe8ee', 0.1),
+  brown:   material('#8d5b46', 0.38),
+  red:     material('#d3202c', 0.38),
+  orange:  material('#f57f1c', 0.38),
+  yellow:  material('#f3cf17', 0.38),
+  green:   material('#179a55', 0.38)
+};
+
+/* Device settings: phones use less graphics memory; "light mode" is the backup. */
+const LITE = new URLSearchParams(location.search).has('light');
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+const SHADOW_SIZE = LITE || TOUCH ? 1024 : 2048;     // shadow image: 4 MB or 16 MB
+const PIXEL_LIMIT = LITE ? 1.25 : 2;                 // screen sharpness
+const openLightMode = () => location.replace(location.pathname + '?light=1');
+
+/* =====================================================================
+   2. VECTOR AND MATRIX HELPERS
+   ===================================================================== */
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const normalize = a => scale(a, 1 / (Math.hypot(...a) || 1));
+const mix = (a, b, t) => a + (b - a) * t;
+const along = (f, u, v, w) => [0, 1, 2].map(i => f.o[i] + f.u[i] * u + f.v[i] * v + f.n[i] * w);
+
+function multiply(a, b) {                       // column-major 4x4
+  const m = new Float32Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++)
+      for (let k = 0; k < 4; k++) m[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  return m;
+}
+function lookAt(eye, target) {
+  const f = normalize(sub(target, eye)), r = normalize(cross(f, [0, 1, 0])), u = cross(r, f);
+  return new Float32Array([r[0], u[0], -f[0], 0,  r[1], u[1], -f[1], 0,  r[2], u[2], -f[2], 0,
+                           -dot(r, eye), -dot(u, eye), dot(f, eye), 1]);
+}
+const perspective = (tan, aspect, near, far, offX, offY) => new Float32Array([
+  1 / (tan * aspect), 0, 0, 0,   0, 1 / tan, 0, 0,
+  -offX, -offY, (far + near) / (near - far), -1,   0, 0, 2 * far * near / (near - far), 0]);
+const orthographic = (s, near, far) => new Float32Array([
+  1 / s, 0, 0, 0,  0, 1 / s, 0, 0,  0, 0, -2 / (far - near), 0,  0, 0, -(far + near) / (far - near), 1]);
+
+/* =====================================================================
+   3. SHAPES  (every part is made from these few builders)
+   ===================================================================== */
+class Mesh {
+  constructor() { this.v = []; this.i = []; this.count = 0; this.offset = [0, 0, 0];
+                  this.min = [1e9, 1e9, 1e9]; this.max = [-1e9, -1e9, -1e9]; }
+  vertex(p, n, m) {
+    const q = add(p, this.offset);
+    q.forEach((x, k) => { this.min[k] = Math.min(this.min[k], x); this.max[k] = Math.max(this.max[k], x); });
+    this.v.push(...q, ...n, ...m.c, m.rough, m.metal, m.grain);
+    return this.count++;
+  }
+  quad(points, n, m) {
+    const [a, b, c, d] = points.map(p => this.vertex(p, n, m));
+    this.i.push(a, b, c, a, c, d);
+  }
+  join(rows, closed) {                          // connect rings of vertices
+    for (let r = 0; r < rows.length - (closed ? 0 : 1); r++) {
+      const a = rows[r], b = rows[(r + 1) % rows.length];
+      for (let j = 0; j < a.length; j++) {
+        const k = (j + 1) % a.length;
+        this.i.push(a[j], b[j], b[k], a[j], b[k], a[k]);
+      }
+    }
+  }
+}
+
+/* Rounded rectangle outline: [x, y, normalX, normalY]. A circle is a special case. */
+function rounded(w, h, r, steps = 4) {
+  const out = [], cx = w / 2 - r, cy = h / 2 - r;
+  [[cx, cy], [-cx, cy], [-cx, -cy], [cx, -cy]].forEach(([x, y], q) => {
+    for (let s = 0; s <= steps; s++) {
+      const a = (q + s / steps) * Math.PI / 2, c = Math.cos(a), n = Math.sin(a);
+      out.push([x + r * c, y + r * n, c, n]);
+    }
+  });
+  return out;
+}
+const circle = (r, steps = 3) => rounded(2 * r, 2 * r, r, steps);
+
+/* Move a profile along a path (frame rims, wires, clips, metal shells). */
+function sweep(mesh, path, profile, up, m, closed = false) {
+  const p = path.filter((q, i) => !i || Math.hypot(...sub(q, path[i - 1])) > 1e-4);
+  const n = p.length, tangents = [], frames = [];
+  const rows = p.map((q, i) => {
+    const prev = p[i ? i - 1 : (closed ? n - 1 : 0)], next = p[i < n - 1 ? i + 1 : (closed ? 0 : n - 1)];
+    const t = normalize(sub(next, prev)), s = normalize(cross(up, t)), u = cross(t, s);
+    tangents.push(t); frames.push([s, u]);
+    return profile.map(([a, b, na, nb]) =>
+      mesh.vertex(add(q, add(scale(s, a), scale(u, b))), add(scale(s, na), scale(u, nb)), m));
+  });
+  mesh.join(rows, closed);
+  if (closed) return;
+  [0, n - 1].forEach(i => {                      // end caps
+    const normal = scale(tangents[i], i ? 1 : -1), [s, u] = frames[i];
+    const centre = mesh.vertex(p[i], normal, m);
+    const ring = profile.map(([a, b]) => mesh.vertex(add(p[i], add(scale(s, a), scale(u, b))), normal, m));
+    ring.forEach((v, j) => mesh.i.push(centre, v, ring[(j + 1) % ring.length]));
+  });
+}
+
+/* Extrude an outline from depth w0 to w1 inside a frame {o, u, v, n}. */
+function prism(mesh, f, outline, w0, w1, m) {
+  [[w0, -1], [w1, 1]].forEach(([w, dir]) => {
+    const normal = scale(f.n, dir), centre = mesh.vertex(along(f, 0, 0, w), normal, m);
+    const ring = outline.map(([a, b]) => mesh.vertex(along(f, a, b, w), normal, m));
+    ring.forEach((v, j) => mesh.i.push(centre, v, ring[(j + 1) % ring.length]));
+  });
+  mesh.join([w0, w1].map(w => outline.map(([a, b, na, nb]) =>
+    mesh.vertex(along(f, a, b, w), add(scale(f.u, na), scale(f.v, nb)), m))), false);
+}
+
+function box(mesh, [x, y, z], [w, h, l], m) {
+  [[[1,0,0],[0,1,0],[0,0,1],w,h,l], [[0,1,0],[0,0,1],[1,0,0],h,l,w], [[0,0,1],[1,0,0],[0,1,0],l,w,h]]
+  .forEach(([n, u, v, dn, du, dv]) => [-1, 1].forEach(side => {
+    const f = { o: add([x, y, z], scale(n, side * dn / 2)), u, v, n };
+    mesh.quad([[-1,-1],[1,-1],[1,1],[-1,1]].map(([a, b]) => along(f, a * du / 2, b * dv / 2, 0)), scale(n, side), m);
+  }));
+}
+
+function ellipsoid(mesh, c, r, m, seg = 16) {
+  const rows = [];
+  for (let i = 0; i <= seg / 2; i++) {
+    const lat = -Math.PI / 2 + i / (seg / 2) * Math.PI, row = [];
+    for (let j = 0; j < seg; j++) {
+      const lon = j / seg * Math.PI * 2;
+      const d = [Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon)];
+      row.push(mesh.vertex(add(c, d.map((x, k) => x * r[k])), normalize(d.map((x, k) => x / r[k])), m));
+    }
+    rows.push(row);
+  }
+  mesh.join(rows, false);
+}
+
+/* A flat paper board with rectangular openings: holes = [u0, u1, v0, v1]. */
+function board(mesh, f, width, height, holes = []) {
+  const cuts = (size, k) => [...new Set([0, size, ...holes.flatMap(h => [h[k], h[k + 1]])])]
+    .filter(x => x >= 0 && x <= size).sort((a, b) => a - b);
+  const U = cuts(width, 0), V = cuts(height, 2);
+  const solid = (i, j) => {
+    const u = (U[i] + U[i + 1]) / 2, v = (V[j] + V[j + 1]) / 2;
+    return !holes.some(h => u > h[0] && u < h[1] && v > h[2] && v < h[3]);
+  };
+  for (let i = 0; i < U.length - 1; i++) for (let j = 0; j < V.length - 1; j++) {
+    if (!solid(i, j)) continue;
+    const [a, b, c, d] = [U[i], U[i + 1], V[j], V[j + 1]];
+    const face = w => [along(f, a, c, w), along(f, b, c, w), along(f, b, d, w), along(f, a, d, w)];
+    mesh.quad(face(PAPER), f.n, MAT.paper);
+    mesh.quad(face(0), scale(f.n, -1), MAT.inside);
+    [[i - 1, j, a, c, a, d, scale(f.u, -1)], [i + 1, j, b, c, b, d, f.u],
+     [i, j - 1, a, c, b, c, scale(f.v, -1)], [i, j + 1, a, d, b, d, f.v]]
+    .forEach(([x, y, u0, v0, u1, v1, normal]) => {
+      const outside = x < 0 || y < 0 || x >= U.length - 1 || y >= V.length - 1;
+      if (!outside && solid(x, y)) return;
+      mesh.quad([along(f, u0, v0, 0), along(f, u1, v1, 0), along(f, u1, v1, PAPER), along(f, u0, v0, PAPER)],
+                normal, outside ? MAT.edge : MAT.cut);
+    });
+  }
+}
+
+/* Smooth curve through points (Catmull-Rom). */
+function curve(points, steps = 10) {
+  const out = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const [a, b, c, d] = [i - 1, i, i + 1, i + 2].map(k => points[Math.max(0, Math.min(points.length - 1, k))]);
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      out.push([0, 1, 2].map(k => 0.5 * (2 * b[k] + (c[k] - a[k]) * t + (2*a[k] - 5*b[k] + 4*c[k] - d[k]) * t*t
+                                         + (3*b[k] - a[k] - 3*c[k] + d[k]) * t*t*t)));
+    }
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/* =====================================================================
+   4. THE MODEL
+   ===================================================================== */
+function buildGlasses(solid, clear) {
+  [-1, 1].forEach(side => {
+    const rim = rounded(58, 36, 8, 8).map(([x, y]) => [side * 36 + x, y - 3, 0]);
+    sweep(solid, rim, rounded(4.2, 4.6, 1.7), [0, 0, 1], MAT.frame, true);
+    prism(solid, { o: [side * 68, ARM.y, 0], u: [1,0,0], v: [0,1,0], n: [0,0,1] },
+          rounded(8, 6.6, 2.2), -4.5, 2.1, MAT.frame);
+    [-1.2, 1.7].forEach(dx => ellipsoid(solid, [side * (68 + dx), ARM.y, 2.15], [0.65, 0.65, 0.35], MAT.steel, 10));
+    const x = side * ARM.x, y = ARM.y;
+    sweep(solid, curve([[x,y,-3], [x,y,-30], [x,y,-65], [x,y,-100], [x,y-1,-112],
+                        [x,y-8,-124], [x - side,y-23,-136], [x - side*2,y-37,-143]]),
+          rounded(5.2, ARM.thick, 1.4), [1, 0, 0], MAT.frame);
+    sweep(solid, curve([[side*9,-2,-1], [side*10,-7,-4], [side*8.6,-9,-6]], 6), circle(0.45), [1,0,0], MAT.steel);
+    ellipsoid(clear, [side * 8.4, -10, -6.5], [1.5, 4.6, 2.6], MAT.pad);
+  });
+  sweep(solid, curve([[-8,7.5,0], [-4,10.2,0.9], [0,11,1.2], [4,10.2,0.9], [8,7.5,0]]),
+        rounded(3.1, 3.5, 1.4), [0, 0, 1], MAT.frame);
+}
+
+/* Metal paper clip glued to the inner side of a box; the frame passes through it. */
+function paperClip(solid, clear, xFace, y, z) {
+  const flat = [[2, -4]], tilt = 0.28, c = Math.cos(tilt), s = Math.sin(tilt);
+  const turn = (cx, cy, r, from, to) => {
+    for (let i = 0; i <= 12; i++) {
+      const a = mix(from, to, i / 12) * Math.PI;
+      flat.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  };
+  turn(4.4, 4.5, 2.4, 1, 0); turn(3.6, -7, 3.2, 0, -1); turn(4.5, 7, 4.1, 1, 0); flat.push([8.6, -5]);
+  sweep(solid, flat.map(([dx, dy]) => [xFace + dx * c, y + dy, z + dx * s]), circle(0.55), [-s, 0, c], MAT.steel);
+  ellipsoid(clear, [xFace + 0.1, y - 6.5, z + 0.5], [1.2, 5.6, 4.6], MAT.glue);
+  ellipsoid(clear, [xFace + 0.1, y - 8.5, z + 3.5], [0.8, 3.0, 3.4], MAT.glue);
+}
+
+function buildLargeBox(solid, clear, { w, h, l, y }) {
+  const X = w / 2, Y = h / 2, Z = l / 2, T = PAPER, side = h - 2 * T;
+  const across = (o, n, v) => ({ o, u: [1,0,0], v, n });
+  board(solid, across([-X, Y - T, -Z], [0,1,0], [0,0,1]), w, l + 0.8,                 // lid with switch + USB-C
+        [[0.06*w, 0.30*w, 0.735*l, 0.815*l], [0.39*w, 0.69*w, 0.70*l, 0.83*l]]);
+  board(solid, across([-X, -Y + T, -Z], [0,-1,0], [0,0,1]), w, l);
+  board(solid, across([-X, Y - T, Z - T], [0,0,1], [0,-1,0]), w, side,                // front with camera window
+        [[0.40*w, 0.73*w, -1, 0.36*(h - T)]]);
+  board(solid, across([-X, Y - T, -Z + T], [0,0,-1], [0,-1,0]), w, side,              // back with cable slot
+        [[X + 8, X + 15.8, 4.8, 7.8]]);
+  [-1, 1].forEach(s => board(solid, { o: [s * (X - T), Y - T, -Z + T], u: [0,0,1], v: [0,-1,0], n: [s,0,0] },
+                             l - 2 * T, side));
+
+  // cut lines on the front paper
+  const front = (u, v) => [-X + u * w, Y - T - v * (h - T), Z + 0.03];
+  [[front(0.375, 0.02), front(0.375, 0.395), front(0.725, 0.395)], [front(0.372, 0.395), front(0.352, 0.975)]]
+    .forEach(line => sweep(solid, line, rounded(0.5, 0.18, 0.06, 1), [0,0,1], MAT.edge));
+
+  // camera seen through the front window
+  const cx = -X + 0.54 * w, cy = Y - 5.6, facing = { o: [cx, cy, Z - 4.8], u: [1,0,0], v: [0,1,0], n: [0,0,1] };
+  box(solid, [3, 10, Z - 9], [22, 13, 0.8], MAT.board);
+  box(solid, [cx, cy, Z - 6], [8.6, 8.6, 2.6], MAT.black);
+  prism(solid, facing, circle(3.6, 8), 0, 3, MAT.black);
+  sweep(solid, circle(2.45, 8).map(([a, b]) => [cx + a, cy + b, Z - 1.7]), circle(0.35), [0,0,1], MAT.matte, true);
+  ellipsoid(solid, [cx, cy, Z - 1.85], [2.1, 2.1, 0.8], MAT.gloss, 20);
+  box(solid, [cx + 1.5, cy - 4.3, Z - 3.8], [9.5, 2.4, 0.5], MAT.flex);
+  box(solid, [cx + 2.7, cy - 6.4, Z - 3.2], [12, 2.6, 1.6], MAT.white);
+  for (let k = 0; k < 14; k++) box(solid, [cx - 2.2 + k * 0.75, cy - 6, Z - 2.3], [0.3, 1.5, 0.25], MAT.matte);
+
+  // USB-C port and on/off switch seen through the lid
+  const ux = -X + 0.54 * w, uz = -Z + 0.765 * l, sx = -X + 0.18 * w, sz = -Z + 0.775 * l;
+  box(solid, [0, Y - 6.5, uz], [w - 6, 0.8, 13], MAT.board);
+  sweep(solid, rounded(9, 3.4, 1.55, 6).map(([a, b]) => [ux + a, Y - 2.5, uz + b]),
+        rounded(0.45, 6.5, 0.2, 2), [0,1,0], MAT.steel, true);
+  box(solid, [ux, Y - 3.2, uz], [8.4, 0.4, 2.8], MAT.matte);
+  box(solid, [ux, Y - 1.8, uz], [6.6, 2.8, 0.7], MAT.black);
+  box(solid, [sx, Y - 2.4, sz], [9.4, 2.2, 3.6], MAT.black);
+  box(solid, [sx, Y - 1.1, sz], [8.8, 0.5, 3.1], MAT.steel);
+  box(solid, [sx, Y - 0.75, sz], [5.6, 0.3, 1.5], MAT.matte);
+  box(solid, [sx - 1.5, Y - 0.1, sz], [2.4, 1.8, 1.5], MAT.knob);
+
+  paperClip(solid, clear, X, ARM.y - y, -3);
+}
+
+function buildSmallBox(solid, clear, { w, h, l, y }) {
+  const X = w / 2, Y = h / 2, Z = l / 2, T = PAPER;
+  const across = (o, n, v) => ({ o, u: [1,0,0], v, n });
+  board(solid, across([-X, -Y + T, -Z], [0,-1,0], [0,0,1]), w, l);                    // bottom
+  board(solid, across([-X, 6.5, -Z + T], [0,0,-1], [0,-1,0]), w, 6.5 + Y - T);        // speaker face (rear)
+  board(solid, across([-X, Y, Z - T], [0,0,1], [0,-1,0]), w, h - T);                  // other end
+  [-1, 1].forEach(s => board(solid, { o: [s * (X - T), 10, -Z + T], u: [0,0,1], v: [0,-1,0], n: [s,0,0] },
+                             l - 2 * T, 10 + Y - T));
+  board(solid, across([-X + T, 8.3, -Z - 0.3], [0,1,0], [0,0,1]), w - 3.2 - T, 7);            // top flap
+  box(solid, [0, 3, 0], [w - 5, 1, l - 5], MAT.board);
+
+  // two black wire connectors with their pins
+  [[8.55, 3], [-1.35, 2]].forEach(([x, pins]) => {
+    box(solid, [x, 10.5, -0.8], [pins * 2.54, 12, 2.6], MAT.black);
+    for (let k = 0; k < pins; k++)
+      box(solid, [x + (k - (pins - 1) / 2) * 2.54, 14, -2.14], [1.1, 1.6, 0.12], MAT.matte);
+  });
+  [3.6, 2.3].forEach(x => box(solid, [x, 8.5, -1], [0.55, 6, 0.55], MAT.steel));
+
+  // oval speaker facing backward
+  const f = { o: [0, -3.6, -Z], u: [-1,0,0], v: [0,1,0], n: [0,0,-1] };
+  prism(solid, f, rounded(15, 16.5, 6.2, 8), 0, 2.8, MAT.black);
+  sweep(solid, rounded(12.6, 14.1, 5.4, 8).map(([a, b]) => along(f, a, b, 3)),
+        rounded(2, 0.9, 0.4), f.n, MAT.white, true);
+  prism(solid, f, rounded(10.8, 12.3, 4.6, 8), 2.8, 3.05, MAT.matte);
+  ellipsoid(solid, along(f, 0, 0, 3.05), [3.5, 4.2, 0.45], MAT.black, 20);
+  prism(solid, { ...f, o: along(f, 0, 7.5, 0) }, circle(1.5, 6), 2.5, 3.6, MAT.white);
+
+  // short red wire visible under the box
+  sweep(solid, curve([[8,-Y+0.4,-6], [7.5,-Y-1.1,-8.5], [5.5,-Y-1.3,-9.8], [4,-Y+0.2,-8]]),
+        circle(0.65), [1,0,0], MAT.red);
+
+  paperClip(solid, clear, X, ARM.y - y, 1);
+}
+
+function buildCable(solid) {
+  const [large, small] = BOXES;
+  const start = large.z - large.l / 2, end = small.z - 0.8;
+  // [colour, position in the flat ribbon, position at the small-box connector]
+  [[MAT.green, 2.7, 8.55], [MAT.yellow, 1.35, 11.09], [MAT.orange, 0, 6.01],
+   [MAT.red, -1.35, -2.62], [MAT.brown, -2.7, -0.08]].forEach(([colour, ribbon, pin]) => {
+    const a = large.x + large.w / 2 - 10.7 + ribbon, b = small.x + pin;
+    sweep(solid, curve([[a,16,start+5], [a,16.3,start-1], [a,23.5,start-8], [mix(a,b,.15),31.5,start-18],
+                        [mix(a,b,.55),34,start-30], [mix(a,b,.9),31,end+1.5], [b,26,end], [b,20,end]], 12),
+          circle(0.66), [1,0,0], colour);
+  });
+}
+
+/* Three groups: 0 = large box, 1 = small box, 2 = glasses and cable */
+function buildScene() {
+  const groups = [0, 1, 2].map(() => ({ solid: new Mesh(), clear: new Mesh() }));
+  [buildLargeBox, buildSmallBox].forEach((build, i) => {
+    const b = BOXES[i], { solid, clear } = groups[i];
+    solid.offset = clear.offset = [b.x, b.y, b.z];
+    build(solid, clear, b);
+  });
+  buildGlasses(groups[2].solid, groups[2].clear);
+  buildCable(groups[2].solid);
+  return groups;
+}
+
+/* =====================================================================
+   5. RENDERER  (WebGL2, no library, draws only when something changes)
+   ===================================================================== */
+const LIGHT = normalize([-0.5, 0.82, 0.5]);
+const FLOOR_Y = -44;
+
+const VERTEX = `#version 300 es
+layout(location=0) in vec3 aPos;  layout(location=1) in vec3 aNormal;
+layout(location=2) in vec3 aColor; layout(location=3) in vec3 aMat;
+uniform mat4 uView, uShadow;
+out vec3 vPos, vNormal, vColor, vMat; out vec4 vShadow;
+void main() {
+  vPos = aPos; vNormal = aNormal; vColor = aColor; vMat = aMat;
+  vShadow = uShadow * vec4(aPos + aNormal * 0.35, 1.0);
+  gl_Position = uView * vec4(aPos, 1.0);
+}`;
+
+const SHADOW_LOOKUP = `
+uniform highp sampler2DShadow uMap;
+float shadow(vec4 s, float spread) {
+  vec3 p = s.xyz / s.w * 0.5 + 0.5;
+  float sum = 0.0;
+  for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++)
+    sum += texture(uMap, vec3(p.xy + vec2(x, y) * spread / 2048.0, p.z - 0.0008));
+  return sum / 25.0;
+}`;
+
+const FRAGMENT = `#version 300 es
+precision highp float;
+in vec3 vPos, vNormal, vColor, vMat; in vec4 vShadow;
+uniform vec3 uEye, uLight; uniform float uGlow, uAlpha;
+out vec4 color;
+${SHADOW_LOOKUP}
+float hash(vec3 p) { p = fract(p * 0.3183 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i), hash(i+vec3(1,0,0)), f.x), mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x), mix(hash(i+vec3(0,1,1)), hash(i+vec3(1)), f.x), f.y), f.z);
+}
+void main() {
+  vec3 N = normalize(vNormal), V = normalize(uEye - vPos), base = pow(vColor, vec3(2.2));
+  float rough = vMat.x, metal = vMat.y;
+  if (vMat.z > 0.0) base *= 1.0 + (noise(vPos * 1.6) * 0.6 + noise(vPos * 6.0) * 0.4 - 0.5) * 0.11;
+  float lit = shadow(vShadow, 1.2), nl = max(dot(N, uLight), 0.0), nv = max(dot(N, V), 0.0);
+  vec3 sky = mix(vec3(0.27, 0.25, 0.23), vec3(0.54, 0.57, 0.62), N.y * 0.5 + 0.5);
+  float fill = max(dot(N, normalize(vec3(0.8, 0.2, -0.4))), 0.0) * 0.16
+             + max(dot(N, normalize(vec3(0.1, 0.2, 1.0))), 0.0) * 0.08;
+  vec3 c = base * (1.0 - metal) * (sky + vec3(0.55, 0.535, 0.5) * nl * lit + fill);
+  vec3 f0 = mix(vec3(0.04), base, metal);
+  float shine = 2.0 / max(pow(rough, 3.0), 0.002);
+  c += f0 * pow(max(dot(N, normalize(uLight + V)), 0.0), shine) * (shine + 8.0) / 25.0 * nl * lit * min(1.0, 0.25 + metal);
+  vec3 R = reflect(-V, N);                                  // simple studio reflection
+  vec3 env = mix(vec3(0.12, 0.12, 0.13), vec3(0.75, 0.8, 0.88), smoothstep(-0.45, 0.75, R.y))
+           + vec3(1.4) * smoothstep(0.86, 0.97, dot(R, normalize(vec3(-0.3, 0.55, 0.8))))
+           + vec3(0.8) * smoothstep(0.9, 0.98, dot(R, normalize(vec3(0.9, 0.35, -0.25))));
+  float fresnel = pow(1.0 - nv, 5.0);
+  c += env * (f0 * metal + (0.025 + 0.45 * fresnel) * (1.0 - rough) * (1.0 - rough) * (1.0 - metal));
+  vec3 glow = vec3(0.03, 0.36, 0.9);                        // hover highlight
+  c = mix(c, glow, uGlow * (0.09 + 0.45 * pow(1.0 - nv, 2.0)));
+  float a = uAlpha < 1.0 ? min(1.0, uAlpha + fresnel * 0.5) : 1.0;
+  color = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)) * a, a);
+}`;
+
+const FLOOR_FRAGMENT = `#version 300 es
+precision highp float;
+in vec3 vPos; in vec4 vShadow; out vec4 color;
+${SHADOW_LOOKUP}
+void main() {
+  float fade = 1.0 - smoothstep(70.0, 165.0, length(vPos.xz - vec2(-20.0, -75.0)));
+  float a = (1.0 - shadow(vShadow, 5.0)) * 0.26 * fade;
+  color = vec4(vec3(0.07, 0.1, 0.15) * a, a);
+}`;
+
+const canvas = document.getElementById('view');
+function showProblem(text) {
+  document.getElementById('errorText').textContent = text;
+  document.getElementById('error').hidden = false;
+}
+document.getElementById('reload').onclick = openLightMode;
+const gl = canvas.getContext('webgl2', { antialias: !LITE, alpha: true });
+if (!gl) {
+  showProblem('The 3D model could not start. Tap Reload, or use an updated Chrome, Edge, Firefox or Safari.');
+  return;
+}
+
+const scene = buildScene();
+const floorMesh = new Mesh();
+floorMesh.quad([[-200,FLOOR_Y,-255], [160,FLOOR_Y,-255], [160,FLOOR_Y,105], [-200,FLOOR_Y,105]], [0,1,0], MAT.white);
+[...scene.flatMap(g => [g.solid, g.clear]), floorMesh].forEach(mesh => {
+  mesh.v = new Float32Array(mesh.v);          // much smaller than normal lists
+  mesh.i = new Uint32Array(mesh.i);
+});
+const shadowCentre = [-24, -10, -62];
+const shadowMatrix = multiply(orthographic(150, 100, 520), lookAt(add(shadowCentre, scale(LIGHT, 300)), shadowCentre));
+
+let program, floorProgram, buffers;
+
+function createProgram(fragment) {
+  const p = gl.createProgram();
+  [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]].forEach(([type, source]) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source); gl.compileShader(s); gl.attachShader(p, s);
+  });
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+  const uniforms = {};
+  ['uView', 'uShadow', 'uEye', 'uLight', 'uGlow', 'uAlpha', 'uMap']
+    .forEach(n => uniforms[n] = gl.getUniformLocation(p, n));
+  return { p, ...uniforms };
+}
+
+function upload(mesh) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, mesh.v, gl.STATIC_DRAW);
+  for (let k = 0; k < 4; k++) {
+    gl.enableVertexAttribArray(k);
+    gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 48, k * 12);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.i, gl.STATIC_DRAW);
+  return { vao, size: mesh.i.length };
+}
+const draw = b => { gl.bindVertexArray(b.vao); gl.drawElements(gl.TRIANGLES, b.size, gl.UNSIGNED_INT, 0); };
+
+function setupGraphics() {
+  program = createProgram(FRAGMENT);
+  floorProgram = createProgram(FLOOR_FRAGMENT);
+  buffers = { solid: scene.map(g => upload(g.solid)), clear: scene.map(g => upload(g.clear)), floor: upload(floorMesh) };
+
+  // The model never moves, so its shadow is drawn once and then reused.
+  const map = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, map);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE);
+  [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+   [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+   [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE]].forEach(([k, v]) => gl.texParameteri(gl.TEXTURE_2D, k, v));
+  const target = gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, map, 0);
+  gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+  gl.enable(gl.DEPTH_TEST);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(program.p);
+  gl.uniformMatrix4fv(program.uView, false, shadowMatrix);
+  gl.uniform1i(program.uMap, 0);
+  gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
+  buffers.solid.forEach(draw);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindTexture(gl.TEXTURE_2D, map);
+}
+
+/* =====================================================================
+   6. CAMERA  (current values glide toward the goal values)
+   ===================================================================== */
+const TAN = Math.tan(15 * Math.PI / 180);
+const home = () => ({ yaw: HOME.yaw, pitch: HOME.pitch, radius: HOME.radius, zoom: 1,
+                      tx: HOME.target[0], ty: HOME.target[1], tz: HOME.target[2], offX: 0, offY: 0 });
+const now = home(), goal = home();
+const glow = [0, 0];
+let hovered = -1, selected = -1, pending = false, lastTime = 0;
+
+function camera() {
+  const aspect = canvas.clientWidth / canvas.clientHeight;
+  const half = Math.atan(Math.min(TAN * (1 - now.offY), TAN * aspect * (1 - now.offX)));
+  const distance = now.radius / Math.sin(half) * now.zoom;
+  const target = [now.tx, now.ty, now.tz];
+  const eye = add(target, scale([Math.sin(now.yaw) * Math.cos(now.pitch), Math.sin(now.pitch),
+                                 Math.cos(now.yaw) * Math.cos(now.pitch)], distance));
+  return { aspect, eye, target };
+}
+
+function render() {
+  const ratio = Math.min(window.devicePixelRatio || 1, PIXEL_LIMIT);
+  const width = Math.round(canvas.clientWidth * ratio), height = Math.round(canvas.clientHeight * ratio);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const { aspect, eye, target } = camera();
+  const view = multiply(perspective(TAN, aspect, 5, 4000, now.offX, now.offY), lookAt(eye, target));
+
+  gl.viewport(0, 0, width, height);
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const use = prog => {
+    gl.useProgram(prog.p);
+    gl.uniformMatrix4fv(prog.uView, false, view);
+    gl.uniformMatrix4fv(prog.uShadow, false, shadowMatrix);
+    gl.uniform1i(prog.uMap, 0);
+  };
+  use(program);
+  gl.uniform3fv(program.uEye, eye);
+  gl.uniform3fv(program.uLight, LIGHT);
+  gl.uniform1f(program.uAlpha, 1);
+  buffers.solid.forEach((b, i) => { gl.uniform1f(program.uGlow, glow[i] || 0); draw(b); });
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  if (eye[1] > FLOOR_Y) { use(floorProgram); draw(buffers.floor); }
+  use(program);
+  gl.uniform1f(program.uAlpha, 0.32);
+  buffers.clear.forEach((b, i) => { gl.uniform1f(program.uGlow, glow[i] || 0); draw(b); });
+}
+
+function requestDraw() {
+  if (!pending) { pending = true; requestAnimationFrame(frame); }
+}
+function frame(time) {
+  pending = false;
+  const step = lastTime ? Math.min((time - lastTime) / 1000, 0.05) : 0.016;
+  const k = 1 - Math.exp(-step * 11);
+  let moving = false;
+  const glide = (object, key, to) => {
+    if (Math.abs(to - object[key]) < 0.0008) object[key] = to;
+    else { object[key] += (to - object[key]) * k; moving = true; }
+  };
+  Object.keys(goal).forEach(key => glide(now, key, goal[key]));
+  glow.forEach((_, i) => glide(glow, i, hovered === i ? 1 : 0));
+  render();
+  lastTime = moving ? time : 0;
+  if (moving) requestDraw();
+}
+
+/* =====================================================================
+   7. CONTROLS AND INTERFACE
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const card = $('card'), menuList = $('menuList'), menuButton = $('menuButton');
+
+function fitAroundCard() {                      // keep the box clear of the parts list
+  goal.offX = goal.offY = 0;
+  if (selected >= 0) {
+    const area = card.getBoundingClientRect();
+    if (window.innerWidth > 640) goal.offX = Math.min(0.6, area.right / window.innerWidth);
+    else goal.offY = Math.min(0.6, (window.innerHeight - area.top) / window.innerHeight);
+  }
+  requestDraw();
+}
+const turnTo = yaw => now.yaw + Math.atan2(Math.sin(yaw - now.yaw), Math.cos(yaw - now.yaw));
+
+function select(i) {
+  hover(-1);                                    // show true colours while zoomed in
+  selected = i;
+  const b = BOXES[i];
+  $('title').textContent = b.title;
+  $('parts').replaceChildren(...b.parts.map(name => Object.assign(document.createElement('div'), { textContent: name })));
+  $('size').textContent = `About ${b.w} × ${b.h} × ${b.l} mm\n(width × height × length)`;
+  card.hidden = false;
+  Object.assign(goal, { tx: b.x, ty: b.y + 2, tz: b.z, zoom: 1,
+                        radius: Math.hypot(b.w, b.h, b.l) * 0.68,
+                        yaw: turnTo(b.view.yaw), pitch: b.view.pitch });
+  fitAroundCard();
+}
+function resetView() {
+  selected = -1;
+  card.hidden = true;
+  Object.assign(goal, home(), { yaw: turnTo(HOME.yaw) });
+  requestDraw();
+}
+function showMenu(open) {
+  menuList.hidden = !open;
+  menuButton.setAttribute('aria-expanded', open);
+}
+menuButton.onclick = () => showMenu(menuList.hidden);
+$('resetButton').onclick = () => { showMenu(false); resetView(); };
+$('close').onclick = resetView;
+document.addEventListener('pointerdown', e => { if (!$('menu').contains(e.target)) showMenu(false); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!menuList.hidden) showMenu(false); else if (selected >= 0) resetView();
+});
+
+/* Which box is under the pointer? (ray against each box volume) */
+function pick(x, y) {
+  const { aspect, eye, target } = camera();
+  const f = normalize(sub(target, eye)), r = normalize(cross(f, [0,1,0])), u = cross(r, f);
+  const area = canvas.getBoundingClientRect();
+  const nx = (x - area.left) / area.width * 2 - 1 - now.offX, ny = 1 - (y - area.top) / area.height * 2 - now.offY;
+  const ray = add(f, add(scale(r, nx * TAN * aspect), scale(u, ny * TAN)));
+  let best = -1, nearest = Infinity;
+  BOXES.forEach((_, i) => {
+    const { min, max } = scene[i].solid;
+    let enter = 0, leave = Infinity;
+    for (let k = 0; k < 3; k++) {
+      const a = (min[k] - eye[k]) / ray[k], b = (max[k] - eye[k]) / ray[k];
+      enter = Math.max(enter, Math.min(a, b)); leave = Math.min(leave, Math.max(a, b));
+    }
+    if (enter <= leave && enter < nearest) { best = i; nearest = enter; }
+  });
+  return best;
+}
+function hover(i) {
+  canvas.classList.toggle('pointing', i >= 0);
+  if (i !== hovered) { hovered = i; requestDraw(); }
+}
+const zoomBy = factor => { goal.zoom = Math.max(0.4, Math.min(2.6, goal.zoom * factor)); requestDraw(); };
+
+const fingers = new Map();
+let travelled = 0, pinched = false;
+const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  if (!fingers.size) { travelled = 0; pinched = false; }
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (fingers.size > 1) pinched = true;
+});
+canvas.addEventListener('pointermove', e => {
+  const last = fingers.get(e.pointerId);
+  if (!last) { if (e.pointerType === 'mouse') hover(pick(e.clientX, e.clientY)); return; }
+  const dx = e.clientX - last.x, dy = e.clientY - last.y;
+  const before = fingers.size === 2 ? spread() : 0;
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  travelled += Math.abs(dx) + Math.abs(dy);
+  if (fingers.size === 2) { const after = spread(); if (after > 0 && before > 0) zoomBy(before / after); }
+  else if (fingers.size === 1 && travelled > 5) {
+    canvas.classList.add('dragging');
+    hover(-1);
+    goal.yaw -= dx * 0.008;
+    goal.pitch = Math.max(-1.35, Math.min(1.45, goal.pitch + dy * 0.007));
+    requestDraw();
+  }
+});
+const release = e => {
+  if (!fingers.delete(e.pointerId)) return;
+  canvas.classList.remove('dragging');
+  if (e.type !== 'pointerup' || fingers.size || pinched || travelled > 8) return;
+  const i = pick(e.clientX, e.clientY);          // a click or a tap
+  if (i >= 0) select(i); else if (selected >= 0) resetView();
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('pointerleave', () => hover(-1));
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoomBy(Math.exp(e.deltaY * (e.deltaMode === 1 ? 0.04 : 0.0012)));
+}, { passive: false });
+
+$('hint').textContent = window.matchMedia('(pointer: coarse)').matches
+  ? 'Drag to rotate. Pinch to zoom. Tap a box to see its parts.'
+  : 'Drag to rotate. Scroll to zoom. Click a box to see its parts.';
+
+window.addEventListener('resize', fitAroundCard);
+canvas.addEventListener('webglcontextlost', e => {
+  e.preventDefault();
+  if (document.hidden) return;                // the phone paused a hidden tab: wait for restore
+  if (LITE) showProblem('The 3D graphics stopped. Tap Reload to try again.');
+  else setTimeout(openLightMode, 400);
+});
+canvas.addEventListener('webglcontextrestored', () => { $('error').hidden = true; setupGraphics(); requestDraw(); });
+
+setupGraphics();
+render();
+requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('ready')));
+})();
+</script>
+</body>
+</html>
